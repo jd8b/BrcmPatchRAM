@@ -161,9 +161,31 @@ static const uint8_t kBadChipsetCheckPatched15_4[] =
     0x90, 0x90
 };
 
+// bluetoothd's ATT Read Long Characteristic procedure stops issuing Read Blob requests once the next
+// offset reaches 512 bytes (the HOGP spec maximum) and hands over the partial value. Some BLE HID
+// devices expose a Report Map larger than that (e.g. 528+ bytes with a 23-byte ATT MTU), which then
+// fails IOHIDFamily report-descriptor parsing. Raise the cap to 2048 bytes (opt-in: -btlfxattlong).
+// Sequoia 15.x x86_64: LE_GATT_Handle_ReadLongCharacteristicValueResponse.
+static const uint8_t kAttLongReadCapOriginal15[] =
+{
+    0x66, 0x45, 0x85, 0xFF,                     // test r15w, r15w
+    0x0F, 0x95, 0xC1,                           // setne cl
+    0x41, 0x81, 0xFE, 0x00, 0x02, 0x00, 0x00,   // cmp r14d, 0x200
+    0x0F, 0x92, 0xC2                            // setb dl
+};
+
+static const uint8_t kAttLongReadCapPatched15[] =
+{
+    0x66, 0x45, 0x85, 0xFF,
+    0x0F, 0x95, 0xC1,
+    0x41, 0x81, 0xFE, 0x00, 0x08, 0x00, 0x00,   // cmp r14d, 0x800
+    0x0F, 0x92, 0xC2
+};
+
 static bool shouldPatchBoardId = false;
 static bool shouldPatchAddress = false;
 static bool shouldPatchNvramCheck = false;
+static bool shouldPatchAttLongRead = false;
 
 static constexpr size_t kBoardIdSize = sizeof("Mac-F60DEB81FF30ACF6");
 static constexpr size_t kBoardIdSizeLegacy = sizeof("Mac-F22586C8");
@@ -230,6 +252,8 @@ static void patched_cs_validate_page(vnode_t vp, memory_object_t pager, memory_o
                 searchAndPatch(data, PAGE_SIZE, path, kBadChipsetCheckOriginal13_3, kBadChipsetCheckPatched13_3);
             if (getKernelVersion() >= KernelVersion::Sequoia)
                 searchAndPatch(data, PAGE_SIZE, path, kBadChipsetCheckOriginal15_4, kBadChipsetCheckPatched15_4);
+            if (shouldPatchAttLongRead)
+                searchAndPatch(data, PAGE_SIZE, path, kAttLongReadCapOriginal15, kAttLongReadCapPatched15);
             if (shouldPatchNvramCheck)
                 searchAndPatchWithMask(data, PAGE_SIZE, path, kSkipInternalControllerNVRAMCheck13_3, sizeof(kSkipInternalControllerNVRAMCheck13_3), kSkipInternalControllerNVRAMCheckMask13_3, sizeof(kSkipInternalControllerNVRAMCheckMask13_3), kSkipInternalControllerNVRAMCheckPatched13_3, sizeof(kSkipInternalControllerNVRAMCheckPatched13_3), nullptr, 0);
             if (shouldPatchBoardId)
@@ -267,6 +291,8 @@ static void pluginStart() {
             shouldPatchAddress = checkKernelArgument("-btlfxallowanyaddr");
         if (getKernelVersion() <= KernelVersion::Sonoma)
             shouldPatchNvramCheck = checkKernelArgument("-btlfxnvramcheck");
+        if (getKernelVersion() >= KernelVersion::Sequoia)
+            shouldPatchAttLongRead = checkKernelArgument("-btlfxattlong");
         KernelPatcher::RouteRequest csRoute = KernelPatcher::RouteRequest("_cs_validate_page", patched_cs_validate_page, orig_cs_validate);
         if (!patcher.routeMultipleLong(KernelPatcher::KernelID, &csRoute, 1))
             SYSLOG(MODULE_SHORT, "failed to route cs validation pages");
